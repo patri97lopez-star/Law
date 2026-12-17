@@ -58,7 +58,8 @@ import {
   Timer,
   Maximize2,
   Minimize2,
-  ExternalLink
+  ExternalLink,
+  Upload
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import ReactMarkdown from 'react-markdown';
@@ -82,6 +83,11 @@ const Card = ({ children, className = "", style, onClick }: { children: React.Re
   </div>
 );
 
+// --- Toast Notification Helper (avoids window.alert inside iframe) ---
+const emitToast = (message: string, tone: 'error' | 'success' = 'error') => {
+  window.dispatchEvent(new CustomEvent('leyflow-toast', { detail: { message, tone } }));
+};
+
 const Button = ({ 
   children, 
   onClick, 
@@ -100,9 +106,9 @@ const Button = ({
   const variants = {
     primary: 'bg-legal-brand text-white hover:bg-blue-700 shadow-sm shadow-blue-200',
     accent: 'bg-legal-gold text-white hover:opacity-90',
-    secondary: 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-50',
+    secondary: 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700',
     danger: 'bg-red-50 text-red-600 border border-red-100 hover:bg-red-100',
-    ghost: 'bg-transparent text-slate-500 hover:text-slate-700 hover:bg-slate-100'
+    ghost: 'bg-transparent text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
   };
 
   return (
@@ -227,12 +233,40 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
   const [viewMode, setViewMode] = useState<'list' | 'calendar'>('list');
   const openCases = state.cases.filter(c => c.status === 'abierto').length;
   const pendingInvoices = state.invoices.filter(i => i.status === 'pendiente').length;
-  const activeAutomations = state.automations?.filter(a => a.active).length || 0;
   const pendingEmails = state.emails.filter(e => !e.draftResponse).length;
-  
+  const unbilledSeconds = (state.timeEntries || [])
+    .filter(t => t.billable && !t.billed)
+    .reduce((acc, t) => acc + t.durationSeconds, 0);
+  const unbilledHoursLabel = `${(unbilledSeconds / 3600).toFixed(1)}h`;
+  const docsAndReviews = (state.documents?.length || 0) + (state.contractReviews?.length || 0);
+
   const totalInvoiced = state.invoices
     .filter(i => i.status === 'pagada')
     .reduce((acc, curr) => acc + curr.amount, 0);
+
+  const today = new Date();
+  const nextWeek = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+  const upcomingDeadlines = state.events
+    .filter(ev => {
+      const evDate = new Date(`${ev.date}T${ev.time || '00:00'}`);
+      return evDate >= new Date(today.getFullYear(), today.getMonth(), today.getDate()) && evDate <= nextWeek;
+    })
+    .sort((a, b) => new Date(`${a.date}T${a.time}`).getTime() - new Date(`${b.date}T${b.time}`).getTime());
+
+  const pendingClientTasks = state.clients.flatMap(client =>
+    (client.pendingTasks || [])
+      .filter(t => !t.completed)
+      .map(t => ({ clientName: client.name, text: t.text }))
+  );
+
+  const quickActions: { section: Section; label: string; sub: string; icon: any }[] = [
+    { section: 'documents', label: 'Escrito IA', sub: 'Demanda, burofax o contrato', icon: FileText },
+    { section: 'contracts', label: 'Revisar Contrato', sub: 'Detectar cláusulas abusivas', icon: ShieldAlert },
+    { section: 'tenders', label: 'Licitación LCSP', sub: 'Pliegos y anexos rápidos', icon: ClipboardList },
+    { section: 'calculators', label: 'Calcular Plazos', sub: 'LEC, día de gracia e IVA/IRPF', icon: Calculator },
+    { section: 'timetracking', label: 'Control Horario', sub: 'Cronómetro facturable', icon: Timer },
+    { section: 'knowledge', label: 'Legislación', sub: 'Códigos, jurisprudencia y BOE', icon: BookOpen },
+  ];
 
   return (
     <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}>
@@ -242,8 +276,8 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
         description="Panel de control integral para la gestión avanzada de su despacho." 
       />
       
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mb-8">
-        <Card className="p-5 flex flex-col justify-between">
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
+        <Card onClick={() => setActiveSection('cases')} className="p-5 flex flex-col justify-between cursor-pointer hover:border-legal-earth-tan transition-colors">
           <div className="flex justify-between items-start">
             <div className="p-2 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg"><Briefcase size={20} /></div>
             <TrendingUp size={16} className="text-emerald-500" />
@@ -254,7 +288,7 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
           </div>
         </Card>
         
-        <Card className="p-5 flex flex-col justify-between">
+        <Card onClick={() => setActiveSection('billing')} className="p-5 flex flex-col justify-between cursor-pointer hover:border-legal-earth-tan transition-colors">
           <div className="flex justify-between items-start">
             <div className="p-2 bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-lg"><Receipt size={20} /></div>
             <AlertCircle size={16} className="text-amber-500" />
@@ -265,66 +299,89 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
           </div>
         </Card>
 
-        <Card className="p-5 flex flex-col justify-between">
+        <Card onClick={() => setActiveSection('timetracking')} className="p-5 flex flex-col justify-between cursor-pointer hover:border-legal-earth-tan transition-colors">
           <div className="flex justify-between items-start">
-            <div className="p-2 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg"><RefreshCw size={20} /></div>
-            <Play size={16} className="text-emerald-400" />
+            <div className="p-2 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-lg"><Timer size={20} /></div>
+            <Clock size={16} className="text-emerald-400" />
           </div>
           <div className="mt-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Sistemas Activos</p>
-            <h3 className="text-3xl font-black text-slate-900 dark:text-white">{activeAutomations}</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Horas Sin Facturar</p>
+            <h3 className="text-3xl font-black text-slate-900 dark:text-white">{unbilledHoursLabel}</h3>
           </div>
         </Card>
 
-        <Card className="p-5 flex flex-col justify-between">
+        <Card onClick={() => setActiveSection('documents')} className="p-5 flex flex-col justify-between cursor-pointer hover:border-legal-earth-tan transition-colors">
           <div className="flex justify-between items-start">
-            <div className="p-2 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 rounded-lg"><Mail size={20} /></div>
-            <Clock size={16} className="text-purple-400" />
+            <div className="p-2 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 rounded-lg"><FileText size={20} /></div>
+            <span className="text-[10px] font-black text-slate-400">{pendingEmails} correos</span>
           </div>
           <div className="mt-4">
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Correos S/R</p>
-            <h3 className="text-3xl font-black text-slate-900 dark:text-white">{pendingEmails}</h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-bold uppercase tracking-wider">Escritos & Contratos</p>
+            <h3 className="text-3xl font-black text-slate-900 dark:text-white">{docsAndReviews}</h3>
           </div>
         </Card>
 
-        <Card className="p-5 flex flex-col justify-between bg-legal-blue dark:bg-slate-800 text-white shadow-lg shadow-slate-200 dark:shadow-none">
+        <Card onClick={() => setActiveSection('billing')} className="p-5 flex flex-col justify-between bg-legal-earth-brown dark:bg-slate-800 text-white shadow-lg shadow-slate-200 dark:shadow-none cursor-pointer">
           <div className="flex justify-between items-start">
-            <div className="p-2 bg-white/10 text-white rounded-lg"><DollarSign size={20} /></div>
-            <CheckCircle2 size={16} className="text-blue-300 dark:text-blue-400" />
+            <div className="p-2 bg-white/10 text-legal-earth-beige rounded-lg"><DollarSign size={20} /></div>
+            <CheckCircle2 size={16} className="text-legal-earth-tan" />
           </div>
           <div className="mt-4">
-            <p className="text-xs text-blue-200 font-bold uppercase tracking-wider">Recaudado (Mes)</p>
+            <p className="text-xs text-legal-earth-beige/80 font-bold uppercase tracking-wider">Recaudado</p>
             <h3 className="text-3xl font-black text-white">{totalInvoiced.toLocaleString()}€</h3>
           </div>
         </Card>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {/* Quick Actions */}
+      <div className="mb-8">
+        <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-3">Accesos Rápidos del Despacho</p>
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+          {quickActions.map((qa) => {
+            const Icon = qa.icon;
+            return (
+              <button
+                key={qa.section}
+                onClick={() => setActiveSection(qa.section)}
+                className="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-legal-earth-tan hover:bg-legal-earth-beige/20 dark:hover:bg-slate-800 text-left transition-all group"
+              >
+                <div className="w-8 h-8 rounded-lg bg-legal-earth-beige/60 dark:bg-amber-900/20 text-legal-earth-brown dark:text-legal-earth-tan flex items-center justify-center mb-2.5 group-hover:scale-105 transition-transform">
+                  <Icon size={16} />
+                </div>
+                <p className="text-xs font-bold text-slate-900 dark:text-white leading-tight">{qa.label}</p>
+                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5 line-clamp-1">{qa.sub}</p>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card>
-          <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-            <h2 className="font-bold text-slate-800 flex items-center gap-2">
-              <CalendarIcon size={18} className="text-blue-600" />
-              Eventos Próximos
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-800/40">
+            <h2 className="font-bold text-slate-800 dark:text-white flex items-center gap-2 text-sm">
+              <CalendarIcon size={17} className="text-legal-earth-brown dark:text-legal-earth-tan" />
+              Vencimientos (7 días)
             </h2>
             <div className="flex gap-2">
-              <div className="bg-slate-200/50 p-1 rounded-lg flex border border-slate-200">
+              <div className="bg-slate-200/50 dark:bg-slate-800 p-1 rounded-lg flex border border-slate-200 dark:border-slate-700">
                 <button 
                   onClick={() => setViewMode('list')}
-                  className={`p-1 rounded-md transition-all ${viewMode === 'list' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-400'}`}
+                  className={`p-1 rounded-md transition-all ${viewMode === 'list' ? 'bg-white dark:bg-slate-700 shadow-sm text-legal-earth-brown dark:text-legal-earth-tan' : 'text-slate-400'}`}
                 >
                   <BarChart3 size={14} />
                 </button>
                 <button 
                   onClick={() => setViewMode('calendar')}
-                  className={`p-1 rounded-md transition-all ${viewMode === 'calendar' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-400'}`}
+                  className={`p-1 rounded-md transition-all ${viewMode === 'calendar' ? 'bg-white dark:bg-slate-700 shadow-sm text-legal-earth-brown dark:text-legal-earth-tan' : 'text-slate-400'}`}
                 >
                   <Search size={14} />
                 </button>
               </div>
-              <Button variant="ghost" className="text-xs" onClick={() => setActiveSection('calendar')}>Ver todo</Button>
+              <Button variant="ghost" className="text-xs" onClick={() => setActiveSection('calendar')}>Ver</Button>
             </div>
           </div>
-          <div className="min-h-[280px]">
+          <div className="min-h-[260px]">
             {viewMode === 'calendar' ? (
               <DashboardCalendar 
                 events={state.events} 
@@ -333,12 +390,14 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
             ) : (
               <div className="p-2">
                 <div className="space-y-1">
-                  {state.events.length > 0 ? (
-                    state.events.slice(0, 4).sort((a, b) => new Date(`${a.date}T${a.time}`).getTime() - new Date(`${b.date}T${b.time}`).getTime()).map((ev, i) => (
-                      <div key={i} className="flex p-3 rounded-lg hover:bg-slate-50 transition-colors group cursor-pointer" onClick={() => setActiveSection('calendar')}>
-                        <div className="w-12 text-sm font-bold text-blue-700">{ev.time}</div>
-                        <div className="flex-1">
-                          <h4 className="text-sm font-semibold text-slate-900">{ev.title}</h4>
+                  {upcomingDeadlines.length > 0 ? (
+                    upcomingDeadlines.slice(0, 5).map((ev, i) => (
+                      <div key={i} className="flex p-3 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors group cursor-pointer" onClick={() => setActiveSection('calendar')}>
+                        <div className="w-20 text-xs font-bold text-legal-earth-brown dark:text-legal-earth-tan shrink-0">
+                          {ev.date.slice(5)} · {ev.time}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <h4 className="text-xs font-semibold text-slate-900 dark:text-white truncate">{ev.title}</h4>
                           <p className="text-[10px] text-slate-400 font-bold uppercase">{ev.type}</p>
                         </div>
                         <ChevronRight size={14} className="text-slate-300 opacity-0 group-hover:opacity-100 transition-opacity" />
@@ -346,7 +405,7 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
                     ))
                   ) : (
                     <div className="p-10 text-center text-slate-400 text-xs italic">
-                      No hay eventos programados.
+                      No hay vencimientos en los próximos 7 días.
                     </div>
                   )}
                 </div>
@@ -356,27 +415,55 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
         </Card>
 
         <Card>
-          <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
-            <h2 className="font-bold text-slate-800 flex items-center gap-2">
-              <TrendingUp size={18} className="text-emerald-600" />
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-800/40">
+            <h2 className="font-bold text-slate-800 dark:text-white flex items-center gap-2 text-sm">
+              <Users size={17} className="text-amber-600 dark:text-amber-400" />
+              Tareas de Clientes
+            </h2>
+            <Button variant="ghost" className="text-xs" onClick={() => setActiveSection('clients')}>Ver</Button>
+          </div>
+          <div className="p-4 space-y-2 max-h-[280px] overflow-y-auto">
+            {pendingClientTasks.length > 0 ? (
+              pendingClientTasks.slice(0, 6).map((task, idx) => (
+                <div
+                  key={idx}
+                  onClick={() => setActiveSection('clients')}
+                  className="p-3 rounded-lg bg-slate-50/70 dark:bg-slate-800/50 hover:bg-legal-earth-beige/30 dark:hover:bg-slate-800 cursor-pointer transition-colors"
+                >
+                  <p className="text-xs font-bold text-slate-800 dark:text-slate-200">{task.text}</p>
+                  <p className="text-[10px] text-slate-400 mt-0.5 uppercase font-bold">{task.clientName}</p>
+                </div>
+              ))
+            ) : (
+              <div className="p-10 text-center text-slate-400 text-xs italic">
+                Sin tareas pendientes de clientes.
+              </div>
+            )}
+          </div>
+        </Card>
+
+        <Card>
+          <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-800/40">
+            <h2 className="font-bold text-slate-800 dark:text-white flex items-center gap-2 text-sm">
+              <TrendingUp size={17} className="text-emerald-600" />
               Actividad Reciente
             </h2>
-            <Button variant="ghost" className="text-xs" onClick={() => setActiveSection('activity')}>Ver todo</Button>
+            <Button variant="ghost" className="text-xs" onClick={() => setActiveSection('activity')}>Ver</Button>
           </div>
-          <div className="p-6">
-            <div className="relative border-l-2 border-slate-100 ml-3 space-y-8 pl-6 pb-2">
+          <div className="p-5">
+            <div className="relative border-l-2 border-slate-100 dark:border-slate-800 ml-3 space-y-6 pl-5 pb-2">
               {state.history.length > 0 ? (
                 state.history.slice(0, 5).map((act, i) => (
                   <div key={i} className="relative">
-                    <div className="absolute -left-[31px] top-1 w-3 h-3 bg-white border-2 border-blue-600 rounded-full" />
-                    <p className="text-sm text-slate-700 leading-tight">{act.text}</p>
+                    <div className="absolute -left-[27px] top-1 w-3 h-3 bg-white dark:bg-slate-900 border-2 border-legal-earth-tan rounded-full" />
+                    <p className="text-xs text-slate-700 dark:text-slate-300 leading-tight">{act.text}</p>
                     <p className="text-[10px] text-slate-400 font-bold uppercase mt-1">
                       {new Date(act.timestamp).toLocaleString()}
                     </p>
                   </div>
                 ))
               ) : (
-                <div className="text-sm text-slate-400 italic py-4">No hay actividad reciente.</div>
+                <div className="text-xs text-slate-400 italic py-4">No hay actividad reciente.</div>
               )}
             </div>
           </div>
@@ -388,6 +475,7 @@ const Dashboard = ({ state, setActiveSection }: { state: AppState, setActiveSect
 
 const CasesSection = ({ state, items, onSave, onDelete }: { state: AppState, items: LegalCase[], onSave: (c: LegalCase) => void, onDelete: (id: string) => void }) => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [caseFilter, setCaseFilter] = useState('');
   const [isAdding, setIsAdding] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [analysis, setAnalysis] = useState<{strategy: string, risks: string[], recommendedArticles: string[]} | null>(null);
@@ -418,7 +506,7 @@ const CasesSection = ({ state, items, onSave, onDelete }: { state: AppState, ite
       setAnalysis(result);
     } catch (error) {
       console.error(error);
-      alert('Error analizando expediente');
+      emitToast('Error analizando el expediente. Verifica la conexión con el servidor.');
     } finally {
       setIsLoading(false);
     }
@@ -439,28 +527,39 @@ const CasesSection = ({ state, items, onSave, onDelete }: { state: AppState, ite
 
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-3 gap-6 overflow-hidden">
         <Card className="lg:col-span-1 flex flex-col">
-          <div className="p-3 border-b border-slate-100 bg-slate-50/30">
+          <div className="p-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/30 dark:bg-slate-800/30">
             <div className="flex gap-2">
               <div className="relative flex-1">
                 <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input type="text" placeholder="Filtrar..." className="w-full pl-9 pr-4 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:ring-1 focus:ring-blue-500" />
+                <input
+                  type="text"
+                  value={caseFilter}
+                  onChange={e => setCaseFilter(e.target.value)}
+                  placeholder="Filtrar por expediente, cliente o materia..."
+                  className="w-full pl-9 pr-4 py-2 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg focus:ring-1 focus:ring-legal-earth-tan outline-none dark:text-white"
+                />
               </div>
-              <Button variant="secondary" className="px-2 py-2 h-auto"><Filter size={14}/></Button>
             </div>
           </div>
-          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
-            {items.map(item => (
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+            {items
+              .filter(item => {
+                if (!caseFilter.trim()) return true;
+                const q = caseFilter.toLowerCase();
+                return item.title.toLowerCase().includes(q) || item.client.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
+              })
+              .map(item => (
               <button 
                 key={item.id} 
                 onClick={() => { setSelectedId(item.id); setIsAdding(false); setAnalysis(null); }}
-                className={`w-full p-5 text-left hover:bg-slate-50 transition-all ${selectedId === item.id ? 'bg-blue-50 border-r-4 border-r-blue-600' : ''}`}
+                className={`w-full p-5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-all ${selectedId === item.id ? 'bg-amber-50/70 dark:bg-amber-900/15 border-r-4 border-r-legal-earth-brown' : ''}`}
               >
                 <div className="flex justify-between mb-1">
                   <Badge color={item.status === 'abierto' ? 'green' : 'slate'}>{item.status}</Badge>
                   <span className="text-[10px] text-slate-400 font-bold uppercase">{new Date(item.createdAt).toLocaleDateString()}</span>
                 </div>
-                <h4 className="font-black text-slate-900 truncate tracking-tight">{item.title}</h4>
-                <p className="text-xs text-slate-500 mt-1 flex items-center gap-1"><Users size={12}/> {item.client}</p>
+                <h4 className="font-black text-slate-900 dark:text-white truncate tracking-tight">{item.title}</h4>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1"><Users size={12}/> {item.client}</p>
               </button>
             ))}
           </div>
@@ -685,7 +784,7 @@ const BillingSection = ({
       setFormData({ ...formData, caseId: '', workDescription: '' });
     } catch (error) {
       console.error(error);
-      alert('Error generando factura');
+      emitToast('Error generando la factura con IA.');
     } finally {
       setIsLoading(false);
     }
@@ -965,7 +1064,7 @@ const EmailSection = ({ cases, items, onSave, onDelete }: { cases: LegalCase[], 
       setFormData({ subject: '', type: 'consulta', content: '', priority: 'media', caseId: '' });
     } catch (error) {
       console.error(error);
-      alert('Error procesando el correo');
+      emitToast('Error procesando el correo electrónico.');
     } finally {
       setIsLoading(false);
     }
@@ -1165,7 +1264,7 @@ const MinutesSection = ({ cases, items, onSave, onDelete }: { cases: LegalCase[]
       setFormData({ procedureType: '', date: new Date().toISOString().split('T')[0], parties: '', keyPoints: '', caseId: '' });
     } catch (error) {
        console.error(error);
-       alert('Error generando acta');
+       emitToast('Error generando el acta judicial.');
     } finally {
       setIsLoading(false);
     }
@@ -1291,7 +1390,7 @@ const TendersSection = ({ items, onSave, onDelete }: { items: Tender[], onSave: 
       setFormData({ type: 'pública', issuer: '', deadlines: '', requirements: '' });
     } catch (error) {
       console.error(error);
-      alert('Error procesando licitación');
+      emitToast('Error procesando la licitación.');
     } finally {
       setIsLoading(false);
     }
@@ -1308,7 +1407,7 @@ const TendersSection = ({ items, onSave, onDelete }: { items: Tender[], onSave: 
       });
     } catch (error) {
       console.error(error);
-      alert('Error generando documentos');
+      emitToast('Error generando el paquete de documentos.');
     } finally {
       setIsGeneratingDocs(false);
     }
@@ -1924,7 +2023,7 @@ const ClientsSection = ({ state, onSave, onDelete }: { state: AppState, onSave: 
                        </div>
                        <div className="flex gap-2">
                           <Button variant="ghost" className="p-2" onClick={() => { setIsAdding(true); setFormData(selectedClient); }}><Settings size={20} className="text-slate-400" /></Button>
-                          <Button variant="ghost" className="p-2 text-red-500" onClick={() => { if(confirm('¿Seguro que desea eliminar este cliente?')) { onDelete(selectedClient.id); setSelectedId(null); } }}><Trash2 size={20} /></Button>
+                          <Button variant="ghost" className="p-2 text-red-500" onClick={() => { onDelete(selectedClient.id); setSelectedId(null); emitToast('Ficha de cliente eliminada.', 'success'); }}><Trash2 size={20} /></Button>
                        </div>
                     </div>
                     
@@ -2421,11 +2520,200 @@ const ActivitySection = ({ items }: { items: LegalActivity[] }) => {
   );
 };
 
+// --- Global Search & Conflict of Interest Modal ---
+const GlobalSearchModal = ({
+  isOpen,
+  onClose,
+  state,
+  onNavigate,
+}: {
+  isOpen: boolean;
+  onClose: () => void;
+  state: AppState;
+  onNavigate: (s: Section) => void;
+}) => {
+  const [query, setQuery] = useState('');
+
+  if (!isOpen) return null;
+
+  const q = query.trim().toLowerCase();
+  const matches = (txt?: string) => (q ? (txt || '').toLowerCase().includes(q) : false);
+
+  const results: { section: Section; category: string; title: string; subtitle: string }[] = [];
+  if (q) {
+    state.clients.forEach(c => {
+      if (matches(c.name) || matches(c.documentId) || matches(c.email)) {
+        results.push({ section: 'clients', category: 'Cliente', title: c.name, subtitle: `${c.documentId || 'Sin NIF'} · ${c.category}` });
+      }
+    });
+    state.cases.forEach(c => {
+      if (matches(c.title) || matches(c.client) || matches(c.description)) {
+        results.push({ section: 'cases', category: 'Expediente', title: c.title, subtitle: `${c.client} · ${c.category} (${c.status})` });
+      }
+    });
+    (state.documents || []).forEach(d => {
+      if (matches(d.title) || matches(d.parties) || matches(d.docType)) {
+        results.push({ section: 'documents', category: 'Escrito IA', title: d.title, subtitle: `${d.docType} · ${d.parties}` });
+      }
+    });
+    (state.contractReviews || []).forEach(r => {
+      if (matches(r.title) || matches(r.originalText) || matches(r.summary)) {
+        results.push({ section: 'contracts', category: 'Contrato', title: r.title, subtitle: `Riesgo ${r.riskLevel.toUpperCase()} · ${r.clientRole}` });
+      }
+    });
+    state.tenders.forEach(t => {
+      if (matches(t.issuer) || matches(t.requirements)) {
+        results.push({ section: 'tenders', category: 'Licitación', title: t.issuer, subtitle: `${t.type} · ${t.deadlines}` });
+      }
+    });
+    state.invoices.forEach(inv => {
+      if (matches(inv.clientName) || matches(inv.id)) {
+        results.push({ section: 'billing', category: 'Factura', title: `${inv.id} · ${inv.clientName}`, subtitle: `${inv.amount}€ · ${inv.status}` });
+      }
+    });
+    state.events.forEach(ev => {
+      if (matches(ev.title) || matches(ev.description)) {
+        results.push({ section: 'calendar', category: 'Agenda', title: ev.title, subtitle: `${ev.date} ${ev.time} · ${ev.type}` });
+      }
+    });
+  }
+
+  const conflictClients = q ? state.clients.filter(c => matches(c.name) || matches(c.documentId)).length : 0;
+  const conflictCases = q ? state.cases.filter(c => matches(c.client) || matches(c.title) || matches(c.description)).length : 0;
+  const conflictContracts = q ? (state.contractReviews || []).filter(r => matches(r.originalText) || matches(r.title)).length : 0;
+  const hasConflictRisk = conflictClients > 0 && conflictCases > 0;
+
+  return (
+    <div className="fixed inset-0 z-[120] bg-slate-950/60 backdrop-blur-sm flex items-start justify-center pt-20 p-4" onClick={onClose}>
+      <motion.div
+        initial={{ opacity: 0, y: -12, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+      >
+        <div className="p-4 border-b border-slate-100 dark:border-slate-800 flex items-center gap-3">
+          <Search size={18} className="text-legal-earth-brown dark:text-legal-earth-tan shrink-0" />
+          <input
+            autoFocus
+            type="text"
+            value={query}
+            onChange={e => setQuery(e.target.value)}
+            placeholder="Buscar expedientes, clientes, NIF/CIF, contratos o comprobar conflicto de intereses..."
+            className="flex-1 bg-transparent outline-none text-sm text-slate-900 dark:text-white placeholder:text-slate-400"
+          />
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400">
+            <X size={16} />
+          </button>
+        </div>
+
+        {q && (
+          <div className={`px-4 py-2.5 text-xs flex items-center justify-between border-b border-slate-100 dark:border-slate-800 ${
+            hasConflictRisk
+              ? 'bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300'
+              : 'bg-slate-50 dark:bg-slate-800/40 text-slate-600 dark:text-slate-400'
+          }`}>
+            <span className="font-bold flex items-center gap-2">
+              <ShieldAlert size={14} />
+              Comprobación de Conflicto de Intereses:
+            </span>
+            <span>
+              {conflictClients} cliente(s) · {conflictCases} expediente(s) · {conflictContracts} contrato(s)
+            </span>
+          </div>
+        )}
+
+        <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {!q ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Escribe un nombre, empresa, DNI/CIF o materia para localizar registros al instante o verificar conflictos de intereses previos.
+            </div>
+          ) : results.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              No se encontraron coincidencias para "{query}". Sin conflicto de intereses registrado.
+            </div>
+          ) : (
+            results.slice(0, 20).map((r, i) => (
+              <button
+                key={i}
+                onClick={() => {
+                  onNavigate(r.section);
+                  onClose();
+                }}
+                className="w-full px-4 py-3 text-left hover:bg-legal-earth-beige/30 dark:hover:bg-slate-800 flex items-center justify-between transition-colors"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate">{r.title}</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{r.subtitle}</p>
+                </div>
+                <span className="ml-3 shrink-0 px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-bold text-legal-earth-brown dark:text-legal-earth-tan uppercase">
+                  {r.category}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      </motion.div>
+    </div>
+  );
+};
+
+// --- Legal, Privacy & Help Center Modal ---
+const LegalInfoModal = ({
+  tab,
+  onClose,
+}: {
+  tab: 'aviso' | 'privacidad' | 'ayuda' | null;
+  onClose: () => void;
+}) => {
+  if (!tab) return null;
+
+  const content = {
+    aviso: {
+      title: 'Aviso Legal (LSSI-CE)',
+      body: `**LeyFlow** es una plataforma de productividad jurídica diseñada para asistir a despachos de abogados y profesionales del Derecho en España.\n\n- **Carácter orientativo de la IA:** Los borradores de escritos, análisis de contratos, cálculos de plazos y respuestas del asistente jurídico constituyen herramientas de apoyo profesional y no sustituyen el criterio jurídico, la revisión ni la firma del letrado responsable conforme al **Estatuto General de la Abogacía Española (RD 135/2021)**.\n- **Verificación obligatoria:** Antes de presentar cualquier escrito procesal o licitación pública en sede electrónica o LexNET, el profesional deberá comprobar plazos festivos locales/autonómicos y cuantías vigentes en el **BOE**.`,
+    },
+    privacidad: {
+      title: 'Política de Privacidad y Secreto Profesional (RGPD / LOPDGDD)',
+      body: `El tratamiento de la información dentro de **LeyFlow** respeta los principios del **Reglamento (UE) 2016/679 (RGPD)**, la **LO 3/2018 (LOPDGDD)** y el deber de secreto profesional del **art. 542.3 LOPJ**.\n\n- **Almacenamiento local:** Los expedientes, fichas de clientes, facturas, agenda y borradores se almacenan localmente en el navegador del dispositivo mediante \`localStorage\`, sin requerir cuentas externas ni credenciales.\n- **Consultas de IA sin retención:** Las peticiones procesadas en el servidor utilizan \`store: false\` en la API de Gemini para evitar el almacenamiento persistente de interacciones.\n- **Copia de seguridad:** Desde el menú *Configuración* puedes exportar o restaurar todos los datos del despacho en formato JSON.`,
+    },
+    ayuda: {
+      title: 'Centro de Ayuda Rápida — LeyFlow',
+      body: `Guía de módulos principales:\n\n- **Buscador Global y Conflicto de Intereses (Ctrl+K):** Localiza al instante clientes, expedientes, contratos o posibles conflictos antes de aceptar un asunto.\n- **Escritos IA y Revisión de Contratos:** Genera demandas, burofaxes, hojas de encargo y pactos de socios o audita cláusulas abusivas con propuestas de redacción alternativa.\n- **Licitaciones LCSP:** Analiza pliegos y genera en un clic el paquete completo de documentos (carta, memoria técnica y declaración responsable).\n- **Calculadoras y Control Horario:** Calcula plazos procesales con día de gracia (art. 135.5 LEC), honorarios con IVA/IRPF, intereses y registra horas facturables directamente en facturas.\n- **Chatbot Jurídico LeyFlow:** Conectado a la base normativa española (CE, CC, CCom, CP, Urbanismo, LEC, Ley 39/2015, LCSP, ET, LGT, RGPD) y búsqueda web en tiempo real.`,
+    },
+  }[tab];
+
+  return (
+    <div className="fixed inset-0 z-[120] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+      <motion.div
+        initial={{ opacity: 0, scale: 0.96 }}
+        animate={{ opacity: 1, scale: 1 }}
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-xl bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+          <h3 className="text-sm font-black text-legal-earth-brown dark:text-legal-earth-beige uppercase tracking-wider">
+            {content.title}
+          </h3>
+          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="p-6 text-xs text-slate-700 dark:text-slate-300 leading-relaxed markdown-body max-h-[70vh] overflow-y-auto">
+          <ReactMarkdown>{content.body}</ReactMarkdown>
+        </div>
+      </motion.div>
+    </div>
+  );
+};
+
 // --- Main App ---
 
 export default function App() {
   const [activeSection, setActiveSection] = useState<Section>('home');
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [legalInfoTab, setLegalInfoTab] = useState<'aviso' | 'privacidad' | 'ayuda' | null>(null);
+  const [toast, setToast] = useState<{ message: string; tone: 'error' | 'success' } | null>(null);
   const [state, setState] = useState<AppState>(() => {
     const saved = localStorage.getItem('legal_app_pro_state');
     const defaultData: AppState = { 
@@ -2450,11 +2738,46 @@ export default function App() {
     if (!saved) return defaultData;
     try {
       const parsed = JSON.parse(saved);
-      return { ...defaultData, ...parsed };
+      return {
+        ...defaultData,
+        ...parsed,
+        cases: Array.isArray(parsed.cases) ? parsed.cases : [],
+        clients: Array.isArray(parsed.clients) ? parsed.clients : [],
+        documents: Array.isArray(parsed.documents) ? parsed.documents : [],
+        contractReviews: Array.isArray(parsed.contractReviews) ? parsed.contractReviews : [],
+        timeEntries: Array.isArray(parsed.timeEntries) ? parsed.timeEntries : [],
+        emails: Array.isArray(parsed.emails) ? parsed.emails : [],
+        minutes: Array.isArray(parsed.minutes) ? parsed.minutes : [],
+        tenders: Array.isArray(parsed.tenders) ? parsed.tenders : [],
+        invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
+        automations: Array.isArray(parsed.automations) ? parsed.automations : [],
+        events: Array.isArray(parsed.events) ? parsed.events : [],
+        history: Array.isArray(parsed.history) ? parsed.history : [],
+      };
     } catch {
       return defaultData;
     }
   });
+
+  useEffect(() => {
+    const handleToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message: string; tone: 'error' | 'success' }>).detail;
+      setToast(detail);
+      window.setTimeout(() => setToast(null), 4000);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsSearchOpen(prev => !prev);
+      }
+    };
+    window.addEventListener('leyflow-toast', handleToast);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('leyflow-toast', handleToast);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, []);
 
   useEffect(() => {
     localStorage.setItem('legal_app_pro_state', JSON.stringify(state));
@@ -2763,20 +3086,76 @@ export default function App() {
                     <div className="px-2 py-1.5">
                       <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Legal & Soporte</p>
                       
-                      <button className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group">
+                      <button
+                        onClick={() => setLegalInfoTab('aviso')}
+                        className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group"
+                      >
                         <ShieldCheck size={12} />
                         <span className="text-[10px] font-bold">Aviso Legal</span>
                       </button>
 
-                      <button className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group">
+                      <button
+                        onClick={() => setLegalInfoTab('privacidad')}
+                        className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group"
+                      >
                         <Lock size={12} />
                         <span className="text-[10px] font-bold">Privacidad</span>
                       </button>
 
-                      <button className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group">
+                      <button
+                        onClick={() => setLegalInfoTab('ayuda')}
+                        className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all group"
+                      >
                         <HelpCircle size={12} />
                         <span className="text-[10px] font-bold">Centro de Ayuda</span>
                       </button>
+                    </div>
+
+                    <div className="h-px bg-slate-200/50 dark:bg-slate-800/50 mx-2" />
+
+                    <div className="px-2 py-1.5">
+                      <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2">Datos del Despacho</p>
+                      <button
+                        onClick={() => {
+                          const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = `leyflow-backup-${new Date().toISOString().split('T')[0]}.json`;
+                          a.click();
+                          URL.revokeObjectURL(url);
+                          emitToast('Copia de seguridad exportada correctamente.', 'success');
+                        }}
+                        className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all"
+                      >
+                        <Download size={12} />
+                        <span className="text-[10px] font-bold">Exportar Copia (.json)</span>
+                      </button>
+
+                      <label className="flex items-center gap-3 px-2 py-1.5 rounded-lg w-full text-slate-500 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800 transition-all cursor-pointer">
+                        <Upload size={12} />
+                        <span className="text-[10px] font-bold">Restaurar Copia (.json)</span>
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          onChange={e => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            const reader = new FileReader();
+                            reader.onload = ev => {
+                              try {
+                                const imported = JSON.parse(String(ev.target?.result || '{}'));
+                                setState(prev => ({ ...prev, ...imported }));
+                                emitToast('Copia de seguridad restaurada.', 'success');
+                              } catch {
+                                emitToast('El archivo seleccionado no es una copia válida de LeyFlow.');
+                              }
+                            };
+                            reader.readAsText(file);
+                          }}
+                        />
+                      </label>
                     </div>
                   </motion.div>
                 )}
@@ -2796,21 +3175,56 @@ export default function App() {
         <div className="absolute bottom-0 left-0 w-1/2 h-1/2 bg-slate-200/20 dark:bg-slate-800/5 rounded-full blur-[120px] pointer-events-none -z-10" />
         
         <div id="main-content" className="p-12 max-w-7xl mx-auto h-full text-zinc-900 dark:text-zinc-100">
-           <motion.button 
-             initial={{ opacity: 0, x: -10 }}
-             animate={{ opacity: 1, x: 0 }}
-             onClick={() => setActiveSection('home')}
-             className="mb-8 flex items-center gap-2 text-slate-500 dark:text-slate-400 hover:text-legal-earth-brown transition-colors group"
-           >
-             <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shadow-sm group-hover:bg-amber-50 dark:group-hover:bg-amber-900/10 group-hover:border-amber-200 dark:group-hover:border-amber-800 transition-all">
-               <ArrowLeft size={16} />
-             </div>
-             <span className="text-xs font-black uppercase tracking-widest text-zinc-400">Volver al Inicio</span>
-           </motion.button>
+           <div className="mb-8 flex flex-wrap items-center justify-between gap-4 pr-20">
+             <motion.button 
+               initial={{ opacity: 0, x: -10 }}
+               animate={{ opacity: 1, x: 0 }}
+               onClick={() => setActiveSection('home')}
+               className="flex items-center gap-2 text-slate-500 dark:text-slate-400 hover:text-legal-earth-brown transition-colors group"
+             >
+               <div className="w-8 h-8 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-center shadow-sm group-hover:bg-amber-50 dark:group-hover:bg-amber-900/10 group-hover:border-amber-200 dark:group-hover:border-amber-800 transition-all">
+                 <ArrowLeft size={16} />
+               </div>
+               <span className="text-xs font-black uppercase tracking-widest text-zinc-400">Volver al Inicio</span>
+             </motion.button>
+
+             <button
+               onClick={() => setIsSearchOpen(true)}
+               className="flex items-center gap-3 px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 hover:border-legal-earth-tan transition-colors shadow-sm"
+             >
+               <Search size={14} className="text-legal-earth-brown dark:text-legal-earth-tan" />
+               <span>Buscar o comprobar conflicto de intereses...</span>
+               <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-bold bg-slate-100 dark:bg-slate-800 rounded border border-slate-200 dark:border-slate-700">Ctrl+K</kbd>
+             </button>
+           </div>
            {renderContent()}
         </div>
       </main>
       <LeyAdvisor state={state} />
+      <GlobalSearchModal
+        isOpen={isSearchOpen}
+        onClose={() => setIsSearchOpen(false)}
+        state={state}
+        onNavigate={setActiveSection}
+      />
+      <LegalInfoModal tab={legalInfoTab} onClose={() => setLegalInfoTab(null)} />
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 20 }}
+            className={`fixed bottom-6 right-6 z-[150] px-4 py-3 rounded-xl shadow-xl border text-xs font-bold flex items-center gap-2 ${
+              toast.tone === 'success'
+                ? 'bg-emerald-950 text-emerald-100 border-emerald-700'
+                : 'bg-red-950 text-red-100 border-red-700'
+            }`}
+          >
+            {toast.tone === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+            <span>{toast.message}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
