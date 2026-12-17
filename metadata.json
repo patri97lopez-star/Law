@@ -1,0 +1,6 @@
+{
+  "name": "LeyFlow",
+  "description": "Una aplicación profesional para automatizar la gestión de correos, actas judiciales y licitaciones para despachos de abogados.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
